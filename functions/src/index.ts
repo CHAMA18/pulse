@@ -213,17 +213,31 @@ function pharmacyRole(value: unknown): string {
   return role;
 }
 
+/**
+ * Owner uid per pharmacy name — only for names that resolve to exactly one
+ * pharmacy. Two different pharmacies may share a name (the roster already
+ * holds duplicate names), and picking one of their owners for the other is
+ * what let one pharmacy's shelves be synced over the second one's.
+ */
 async function ownerIdsByPharmacyName(
   profiles?: admin.firestore.QuerySnapshot
 ): Promise<Map<string, string>> {
   const snap =
     profiles ?? (await db.collection("User").where("account_type", "==", "Pharmacy").get());
   const owners = new Map<string, string>();
+  const ambiguous = new Set<string>();
   for (const doc of snap.docs) {
     const data = doc.data();
     const name = String(data.pharmacy_name ?? "").trim().toLowerCase();
-    if (name && pharmacyRole(data.role ?? data.role_label) === "owner") owners.set(name, doc.id);
+    if (!name || pharmacyRole(data.role ?? data.role_label) !== "owner") continue;
+    // Two owners of the same pharmacy agree on the stored id; two different
+    // pharmacies under one name do not. Only the agreeing case is safe.
+    const anchored = String(data.pharmacy_id ?? "").trim() || doc.id;
+    const seen = owners.get(name);
+    if (seen === undefined) owners.set(name, anchored);
+    else if (seen !== anchored) ambiguous.add(name);
   }
+  for (const name of ambiguous) owners.delete(name);
   return owners;
 }
 
@@ -234,7 +248,12 @@ function resolvePharmacyId(
 ): string {
   const stored = String(data.pharmacy_id ?? "").trim();
   if (stored) return stored;
+  // An owner anchors its own pharmacy, even before the id is stamped on the
+  // profile — two owners under one name stay two pharmacies.
+  if (pharmacyRole(data.role ?? data.role_label) === "owner") return uid;
   const name = String(data.pharmacy_name ?? "").trim().toLowerCase();
+  // A team member only inherits the name's owner when that name is
+  // unambiguous; otherwise the account keeps its own identity.
   return owners.get(name) ?? uid;
 }
 
@@ -274,7 +293,19 @@ async function requirePharmacyActor(request: { auth?: { uid: string } }): Promis
 
   let pharmacyId = String(data.pharmacy_id ?? "").trim();
   if (!pharmacyId) {
-    pharmacyId = resolvePharmacyId(data, request.auth.uid, await ownerIdsByPharmacyName());
+    const owners = await ownerIdsByPharmacyName();
+    pharmacyId = resolvePharmacyId(data, request.auth.uid, owners);
+    // Stamp the resolved id so this account keeps its identity even when a
+    // second pharmacy later registers under the same name.
+    const anchor = String(data.pharmacy_name ?? "").trim().toLowerCase();
+    const anchored = pharmacyId === request.auth.uid || owners.get(anchor) === pharmacyId;
+    if (anchored) {
+      await db
+        .collection("User")
+        .doc(request.auth.uid)
+        .set({ pharmacy_id: pharmacyId }, { merge: true })
+        .catch(() => undefined);
+    }
   }
 
   return {
@@ -2216,32 +2247,9 @@ export const listNetworkPharmacySales = onCall(async (request) => {
   const hasMore = snap.docs.length > limit;
   const page = snap.docs.slice(0, limit);
   const profileSnap = await db.collection("User").where("account_type", "==", "Pharmacy").get();
-  const activeProfiles = profileSnap.docs.filter((doc) => doc.data().access_revoked !== true);
-  const ownerIdsByName = new Map<string, string>();
-  for (const profile of activeProfiles) {
-    const data = profile.data();
-    const name = String(data.pharmacy_name ?? "").trim();
-    if (name && String(data.role ?? data.role_label ?? "").trim().toLowerCase() === "owner") {
-      ownerIdsByName.set(name.toLowerCase(), profile.id);
-    }
-  }
-  const pharmaciesById = new Map<string, { id: string; name: string }>();
-  for (const profile of activeProfiles) {
-    const data = profile.data();
-    const name = String(data.pharmacy_name ?? "").trim();
-    if (!name) continue;
-    // Same resolution as requirePharmacyActor and the sales sync stamp:
-    // stored pharmacy_id, then the owner's uid, then this profile's uid —
-    // never a name slug, which orphaned the directory row from its sales.
-    const id = String(data.pharmacy_id ?? "").trim() ||
-      ownerIdsByName.get(name.toLowerCase()) ||
-      profile.id;
-    pharmaciesById.set(id, { id, name });
-  }
-  const pharmacies = Array.from(pharmaciesById.values()).sort((a, b) => a.name.localeCompare(b.name));
   return {
     sales: page.map((doc) => ({ docId: doc.id, ...doc.data() })),
-    pharmacies,
+    pharmacies: await pharmacyDirectory(profileSnap),
     nextCursor: hasMore ? page[page.length - 1]?.id ?? null : null,
     hasMore,
   };
@@ -2525,29 +2533,32 @@ export const registerMedicalProduct = onCall(async (request) => {
   });
 });
 
-/** Registered pharmacies for network views, resolved exactly like sales. */
-async function networkPharmacyDirectory() {
-  const profileSnap = await db.collection("User").where("account_type", "==", "Pharmacy").get();
-  const activeProfiles = profileSnap.docs.filter((doc) => doc.data().access_revoked !== true);
-  const ownerIdsByName = new Map<string, string>();
-  for (const profile of activeProfiles) {
-    const data = profile.data();
-    const name = String(data.pharmacy_name ?? "").trim();
-    if (name && String(data.role ?? data.role_label ?? "").trim().toLowerCase() === "owner") {
-      ownerIdsByName.set(name.toLowerCase(), profile.id);
-    }
-  }
-  const pharmaciesById = new Map<string, { id: string; name: string }>();
+/**
+ * One directory row per pharmacy for network views. Two different pharmacies
+ * that share a name stay two rows because identity is never a name slug.
+ */
+async function pharmacyDirectory(
+  profiles?: admin.firestore.QuerySnapshot
+): Promise<{ id: string; name: string }[]> {
+  const snap =
+    profiles ?? (await db.collection("User").where("account_type", "==", "Pharmacy").get());
+  const activeProfiles = snap.docs.filter((doc) => doc.data().access_revoked !== true);
+  const owners = await ownerIdsByPharmacyName(snap);
+  const byId = new Map<string, string>();
   for (const profile of activeProfiles) {
     const data = profile.data();
     const name = String(data.pharmacy_name ?? "").trim();
     if (!name) continue;
-    const id = String(data.pharmacy_id ?? "").trim() ||
-      ownerIdsByName.get(name.toLowerCase()) ||
-      profile.id;
-    pharmaciesById.set(id, { id, name });
+    byId.set(resolvePharmacyId(data, profile.id, owners), name);
   }
-  return Array.from(pharmaciesById.values()).sort((a, b) => a.name.localeCompare(b.name));
+  return Array.from(byId, ([id, name]) => ({ id, name })).sort((a, b) =>
+    a.name.localeCompare(b.name)
+  );
+}
+
+/** Registered pharmacies for network views, resolved exactly like sales. */
+async function networkPharmacyDirectory() {
+  return await pharmacyDirectory();
 }
 
 /**
