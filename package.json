@@ -20,7 +20,7 @@
     "lint": "eslint .",
     "test:rbac": "node --experimental-strip-types --test tests/pulse-rbac.test.ts",
     "test:flow": "node --experimental-strip-types --test tests/pharmacy-flow.test.ts",
-    "test": "node --experimental-strip-types --test tests/account-policy.test.ts tests/pulse-rbac.test.ts tests/pharmacy-flow.test.ts tests/warehouse.test.ts tests/portal-access.test.ts tests/firestore-repair-guard.test.ts",
+    "test": "node --experimental-strip-types --test tests/account-policy.test.ts tests/pulse-rbac.test.ts tests/pharmacy-flow.test.ts tests/pharmacy-role-cache.test.ts tests/warehouse.test.ts tests/portal-access.test.ts tests/firestore-repair-guard.test.ts",
     "test:warehouse": "node --experimental-strip-types --test tests/warehouse.test.ts"
   },
   "dependencies": {

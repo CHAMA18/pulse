@@ -88,6 +88,10 @@ import {
   pharmacyCardCls,
   StatusPill,
 } from "@/components/pharmacy/pharmacy-shared";
+import {
+  readRememberedPharmacyRole,
+  rememberPharmacyRole,
+} from "@/lib/pharmacy-role-cache";
 import { lowStockLimitFor, storeLowStockLimit, triggeredLowStock } from "@/lib/pharmacy-stock";
 import { recordAudit } from "@/lib/audit-log";
 import {
@@ -1127,6 +1131,7 @@ export function PharmacyApp() {
           }
           registeredName = data?.pharmacy_name?.trim() || undefined;
           role = normalizeRole(data?.role ?? data?.role_label);
+          if (role && current) rememberPharmacyRole(current.uid, role);
           approved = data?.approved_by_duniya;
           // Tenant scope: every pharmacy list read after this point belongs
           // to this pharmacy only — accounts never share shelves.
@@ -1139,8 +1144,11 @@ export function PharmacyApp() {
         }
       }
       if (current && !db) setPharmacyScope(current.uid);
-      // Unknown or unreadable roles fail to the least-privilege counter role,
+      // A failed profile read must not relabel a confirmed owner as a
+      // cashier: keep the role the server last confirmed for this account.
+      // Unknown accounts still fail to the least-privilege counter role,
       // never to owner.
+      if (!role && current) role = normalizeRole(readRememberedPharmacyRole(current.uid));
       if (!active) return;
 
       setUser({
