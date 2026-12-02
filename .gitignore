@@ -60,6 +60,7 @@ server.log
 /skills/
 
 # local data & sandbox artifacts
+/backups/
 /db/
 /upload/
 /download/

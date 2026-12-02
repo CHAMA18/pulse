@@ -1,0 +1,11 @@
+{
+  "collection": "User",
+  "reason": "Stamp pharmacy_id on owner profiles whose pharmacy name was unambiguous",
+  "changes": [
+    {
+      "id": "VXzNyPkYQUgxBGFxoolkYWcVvNh2",
+      "set": { "pharmacy_id": "VXzNyPkYQUgxBGFxoolkYWcVvNh2" },
+      "expect": { "account_type": "Pharmacy", "pharmacy_name": "Mathew Pharmacy" }
+    }
+  ]
+}
