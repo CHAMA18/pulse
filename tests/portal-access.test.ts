@@ -37,6 +37,30 @@ test("profiles enter only their own console, regardless of role", () => {
   });
 });
 
+test("the legacy camelCase accountType key opens the same console", () => {
+  assert.deepEqual(
+    evaluatePortalAccess({ profile: { accountType: "pharmacy" }, verified: true }),
+    { status: "allowed", portal: "pharmacy", accountType: "Pharmacy" }
+  );
+  assert.deepEqual(
+    evaluatePortalAccess({ profile: { accountType: "Pulse" }, verified: true }),
+    { status: "allowed", portal: "pulse", accountType: "Pulse" }
+  );
+  // Revocation still wins when the type arrives under the legacy key.
+  assert.deepEqual(
+    evaluatePortalAccess({ profile: { accountType: "Pharmacy", access_revoked: true }, verified: true }),
+    { status: "revoked" }
+  );
+  // snake_case wins if a profile somehow carries both.
+  assert.deepEqual(
+    evaluatePortalAccess({
+      profile: { account_type: "Pulse", accountType: "Pharmacy" },
+      verified: true,
+    }),
+    { status: "allowed", portal: "pulse", accountType: "Pulse" }
+  );
+});
+
 test("revoked access wins over any account type", () => {
   assert.deepEqual(
     evaluatePortalAccess({

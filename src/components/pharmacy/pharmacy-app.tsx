@@ -1098,6 +1098,8 @@ export function PharmacyApp() {
           const data = snap.data() as
             | {
                 account_type?: string;
+                /** The Flutter app wrote the same value under this key. */
+                accountType?: string;
                 pharmacy_name?: string;
                 pharmacy_id?: string;
                 role?: string;
@@ -1120,7 +1122,7 @@ export function PharmacyApp() {
             }
             return;
           }
-          if (normalizeAccountType(data?.account_type) !== "Pharmacy") {
+          if (normalizeAccountType(data?.account_type ?? data?.accountType) !== "Pharmacy") {
             try {
               const auth = getFirebaseAuth();
               if (auth) await signOut(auth);

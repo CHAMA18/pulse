@@ -18,6 +18,8 @@ export type PortalAccess =
 
 export type PortalProfile = {
   account_type?: unknown;
+  /** The Flutter app wrote the camelCase key for the same value. */
+  accountType?: unknown;
   access_revoked?: unknown;
 } | null | undefined;
 
@@ -67,7 +69,9 @@ export function evaluatePortalAccess(input: {
   verified: boolean;
 }): PortalAccess {
   if (input.profile?.access_revoked === true) return { status: "revoked" };
-  const accountType = normalizeAccountType(input.profile?.account_type);
+  const accountType = normalizeAccountType(
+    input.profile?.account_type ?? input.profile?.accountType
+  );
   const portal = portalForAccountType(accountType);
   if (accountType && portal) return { status: "allowed", portal, accountType };
   return input.verified ? { status: "unassigned" } : { status: "unverified" };
