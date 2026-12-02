@@ -88,6 +88,7 @@ import {
   pharmacyCardCls,
   StatusPill,
 } from "@/components/pharmacy/pharmacy-shared";
+import { normalizeAccountType } from "@/lib/portal-access";
 import {
   readRememberedPharmacyRole,
   rememberPharmacyRole,
@@ -1119,7 +1120,7 @@ export function PharmacyApp() {
             }
             return;
           }
-          if (data?.account_type !== "Pharmacy") {
+          if (normalizeAccountType(data?.account_type) !== "Pharmacy") {
             try {
               const auth = getFirebaseAuth();
               if (auth) await signOut(auth);
@@ -1132,7 +1133,9 @@ export function PharmacyApp() {
           registeredName = data?.pharmacy_name?.trim() || undefined;
           role = normalizeRole(data?.role ?? data?.role_label);
           if (role && current) rememberPharmacyRole(current.uid, role);
-          approved = data?.approved_by_duniya;
+          // An explicit approval is required: a legacy profile with no
+          // approval field must not present itself as live on the network.
+          approved = data?.approved_by_duniya === true;
           // Tenant scope: every pharmacy list read after this point belongs
           // to this pharmacy only — accounts never share shelves.
           setPharmacyScope(data?.pharmacy_id ?? current.uid);

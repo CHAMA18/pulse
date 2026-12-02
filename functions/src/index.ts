@@ -206,6 +206,14 @@ const PHARMACY_ROLE_LABEL: Record<string, string> = {
   cashier: "Cashier",
 };
 
+/** Canonical portal type; legacy documents stored "pharmacy" / "pulse". */
+function accountTypeOf(value: unknown): "Pulse" | "Pharmacy" | null {
+  const normalized = String(value ?? "").trim().toLowerCase();
+  if (normalized === "pulse") return "Pulse";
+  if (normalized === "pharmacy") return "Pharmacy";
+  return null;
+}
+
 function pharmacyRole(value: unknown): string {
   const role = String(value ?? "").trim().toLowerCase();
   if (role === "pharmacy manager") return "manager";
@@ -264,7 +272,7 @@ async function requirePulseActor(request: { auth?: { uid: string } }): Promise<P
   }
   const snap = await db.collection("User").doc(request.auth.uid).get();
   const data = snap.data();
-  if (!snap.exists || data?.account_type !== "Pulse" || data?.access_revoked === true) {
+  if (!snap.exists || !data || accountTypeOf(data.account_type) !== "Pulse" || data.access_revoked === true) {
     throw new HttpsError("permission-denied", "This account has no Pulse console access.");
   }
   return {
@@ -282,7 +290,7 @@ async function requirePharmacyActor(request: { auth?: { uid: string } }): Promis
   }
   const snap = await db.collection("User").doc(request.auth.uid).get();
   const data = snap.data();
-  if (!snap.exists || data?.account_type !== "Pharmacy" || data?.access_revoked === true) {
+  if (!snap.exists || !data || accountTypeOf(data.account_type) !== "Pharmacy" || data.access_revoked === true) {
     throw new HttpsError("permission-denied", "This account has no Pharmacy portal access.");
   }
 
@@ -368,7 +376,7 @@ export const ensurePulseAdminProfile = onCall(
   const ref = db.collection("User").doc(request.auth.uid);
   const existing = await ref.get();
   const data = existing.data();
-  if (existing.exists && data?.account_type !== "Pulse") {
+  if (existing.exists && accountTypeOf(data?.account_type) !== "Pulse") {
     throw new HttpsError("failed-precondition", "This account is already assigned to another portal.");
   }
   if (existing.exists) return { ok: true };
@@ -431,11 +439,7 @@ export const resolveMyPortalAccess = onCall(async (request) => {
   }
   const data = snap.data() ?? {};
   // The Flutter app wrote `accountType`; the web app writes `account_type`.
-  const normalized = String(data.account_type ?? data.accountType ?? "")
-    .trim()
-    .toLowerCase();
-  const accountType =
-    normalized === "pulse" ? "Pulse" : normalized === "pharmacy" ? "Pharmacy" : null;
+  const accountType = accountTypeOf(data.account_type ?? data.accountType);
   return {
     exists: true,
     accountType,
@@ -692,7 +696,7 @@ export const sendPulseAdminInvite = onCall(
   const existing = await db.collection("User").where("email", "==", inviteeEmail).get();
   if (
     existing.docs.some(
-      (doc) => doc.data().account_type === "Pulse" && doc.data().access_revoked !== true
+      (doc) => accountTypeOf(doc.data().account_type) === "Pulse" && doc.data().access_revoked !== true
     )
   ) {
     throw new HttpsError(
@@ -815,10 +819,7 @@ export const listApplicationUsers = onCall(async (request) => {
   const profiles = await db.collection("User").get();
   const users = await Promise.all(profiles.docs.map(async (doc) => {
     const data = doc.data();
-    const rawAccountType = String(data.account_type ?? "").trim();
-    const accountType = rawAccountType === "Pulse" || rawAccountType === "Pharmacy"
-      ? rawAccountType
-      : "Other";
+    const accountType = accountTypeOf(data.account_type ?? data.accountType) ?? "Other";
     const rawRole = String(data.role ?? data.role_label ?? "").trim();
     const pulseUserRole = accountType === "Pulse" ? pulseRole(rawRole) : undefined;
     const pharmacyUserRole = accountType === "Pharmacy" ? pharmacyRole(rawRole) : "";
@@ -893,7 +894,7 @@ export const manageApplicationUser = onCall(async (request) => {
     throw new HttpsError("not-found", "That application user no longer exists.");
   }
 
-  if (profile.account_type === "Pulse" && pulseRole(profile.role ?? profile.role_label) === "owner" && action !== "reactivate") {
+  if (accountTypeOf(profile.account_type) === "Pulse" && pulseRole(profile.role ?? profile.role_label) === "owner" && action !== "reactivate") {
     const others = await db.collection("User").where("account_type", "==", "Pulse").get();
     const otherActiveOwners = others.docs.filter((doc) => {
       if (doc.id === uid) return false;
@@ -989,7 +990,7 @@ export const updatePulseConsoleUserRole = onCall(async (request) => {
     const ref = db.collection("User").doc(uid);
     const target = await transaction.get(ref);
     const data = target.data();
-    if (!target.exists || data?.account_type !== "Pulse" || data?.access_revoked === true) {
+    if (!target.exists || !data || accountTypeOf(data.account_type) !== "Pulse" || data.access_revoked === true) {
       throw new HttpsError("not-found", "That console user no longer exists.");
     }
     const currentRole = pulseRole(data.role ?? data.role_label) ?? "staff";
@@ -1061,7 +1062,7 @@ export const removePulseConsoleUser = onCall(async (request) => {
     const ref = db.collection("User").doc(uid);
     const target = await transaction.get(ref);
     const data = target.data();
-    if (!target.exists || data?.account_type !== "Pulse" || data?.access_revoked === true) {
+    if (!target.exists || !data || accountTypeOf(data.account_type) !== "Pulse" || data.access_revoked === true) {
       throw new HttpsError("not-found", "That console user no longer exists.");
     }
     const targetEmail = String(data.email ?? "").trim().toLowerCase();
@@ -1348,7 +1349,7 @@ export const deletePharmacyAccount = onCall(async (request) => {
   const target = await targetRef.get();
   const data = target.data();
 
-  if (!target.exists || data?.account_type !== "Pharmacy") {
+  if (!target.exists || !data || accountTypeOf(data.account_type) !== "Pharmacy") {
     throw new HttpsError("not-found", "That pharmacy account no longer exists.");
   }
   if (String(data.role ?? data.role_label ?? "").trim().toLowerCase() !== "owner") {
@@ -1528,7 +1529,7 @@ export const updatePharmacyTeamMember = onCall(async (request) => {
   const owners = await ownerIdsByPharmacyName(allProfiles);
   const targets = matches.docs.filter((doc) => {
     const data = doc.data();
-    return data.account_type === "Pharmacy" &&
+    return accountTypeOf(data.account_type) === "Pharmacy" &&
       resolvePharmacyId(data, doc.id, owners) === actor.pharmacyId;
   });
   if (targets.length === 0) {
@@ -1590,7 +1591,7 @@ export const updatePharmacyListing = onCall(async (request) => {
   }
   const target = await db.collection("User").doc(uid).get();
   const data = target.data();
-  if (!target.exists || data?.account_type !== "Pharmacy" || pharmacyRole(data.role ?? data.role_label) !== "owner") {
+  if (!target.exists || !data || accountTypeOf(data.account_type) !== "Pharmacy" || pharmacyRole(data.role ?? data.role_label) !== "owner") {
     throw new HttpsError("not-found", "That pharmacy owner listing no longer exists.");
   }
   if (action === "remove") {
@@ -1883,7 +1884,7 @@ export const claimPharmacyOtp = onCall(async (request) => {
     const data = fresh.data() ?? {};
     if (data.status === "claimed" && data.claimed_by_uid === uid) {
       const profile = existing.data() ?? {};
-      if (profile.account_type === "Pharmacy" && profile.provisioning_id === provisioningRef.id) {
+      if (accountTypeOf(profile.account_type) === "Pharmacy" && profile.provisioning_id === provisioningRef.id) {
         return {
           uid,
           email: authEmail,
@@ -2888,7 +2889,7 @@ export const respondToStockRequest = onCall(async (request) => {
     // its pharmacy below. A Pulse user cannot use this path to impersonate one.
     if (!request.auth) throw new HttpsError("unauthenticated", "Sign in to reply to this request.");
     const profile = await db.collection("User").doc(request.auth.uid).get();
-    if (profile.data()?.account_type === "Pulse") {
+    if (accountTypeOf(profile.data()?.account_type) === "Pulse") {
       actor = await requirePulseActor(request);
       side = "pulse";
     } else {
