@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  assertDeletePlan,
   assertSafeWrite,
   buildMaskedPatchUrl,
   buildUpdateMask,
@@ -54,6 +55,13 @@ test("unplanned changes to surviving fields are reported", () => {
     () => assertSafeWrite({ before, after, intended: { pharmacy_id: "abc" } }),
     /role"? changed without being planned/
   );
+});
+
+test("a delete plan cannot be empty or point at the self-test collection", () => {
+  assert.throws(() => assertDeletePlan({ collection: "User", ids: [] }), /non-empty "ids"/);
+  assert.throws(() => assertDeletePlan({ ids: ["a"] }), /missing "collection"/);
+  assert.throws(() => assertDeletePlan({ collection: "_repairGuardSelfTest", ids: ["a"] }), /self-test/);
+  assert.deepEqual(assertDeletePlan({ collection: "User", ids: ["a", "b"] }), ["a", "b"]);
 });
 
 test("values round-trip through the REST encoding", () => {

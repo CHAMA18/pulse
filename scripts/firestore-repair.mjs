@@ -19,8 +19,13 @@
  * Usage:
  *   node scripts/firestore-repair.mjs <plan.json>            # dry run (export + diff)
  *   node scripts/firestore-repair.mjs <plan.json> --apply    # write
+ *   node scripts/firestore-repair.mjs --delete <plan.json>   # dry run (export + list)
+ *   node scripts/firestore-repair.mjs --delete <plan.json> --apply
  *   node scripts/firestore-repair.mjs --restore <backup.json> --apply
  *   node scripts/firestore-repair.mjs --self-test --apply    # scratch round trip
+ *
+ * Delete plan format (export first, then remove; --restore recreates):
+ *   { "collection": "User", "reason": "...", "ids": ["<docId>"] }
  *
  * Plan format (see examples/firestore-repair.plan.json):
  *   {
@@ -237,6 +242,19 @@ function writeBackup({ project, collection, reason, docs }) {
   return file;
 }
 
+export function assertDeletePlan(plan) {
+  if (!plan || typeof plan !== "object") throw new Error("Delete plan must be a JSON object.");
+  if (!plan.collection) throw new Error('Delete plan is missing "collection".');
+  if (plan.collection === SELFTEST_COLLECTION) throw new Error("Refusing to delete from the self-test collection.");
+  if (!Array.isArray(plan.ids) || plan.ids.length === 0) {
+    throw new Error('Delete plan is missing a non-empty "ids" array.');
+  }
+  for (const id of plan.ids) {
+    if (typeof id !== "string" || id.trim() === "") throw new Error("Every delete id must be a non-empty string.");
+  }
+  return plan.ids;
+}
+
 function assertPlan(plan) {
   if (!plan || typeof plan !== "object") throw new Error("Plan must be a JSON object.");
   if (!plan.collection) throw new Error('Plan is missing "collection".');
@@ -316,6 +334,50 @@ async function runPlan(planPath, { apply, project, token }) {
     }
   }
   console.log(failed === 0 ? `All ${plan.changes.length} write(s) verified.` : `${failed} write(s) failed.`);
+  return failed === 0 ? 0 : 1;
+}
+
+async function runDelete(planPath, { apply, project, token }) {
+  const plan = JSON.parse(readFileSync(resolve(planPath), "utf8"));
+  const ids = assertDeletePlan(plan);
+  const { collection } = plan;
+  console.log(`Delete plan: ${planPath}`);
+  console.log(`Collection: ${collection}  documents: ${ids.length}  mode: ${apply ? "APPLY" : "DRY RUN"}`);
+
+  // Export before anything is removed; --restore recreates from this file.
+  const snapshots = [];
+  for (const id of ids) {
+    const doc = await readDoc(project, collection, id, token);
+    if (!doc.exists) throw new Error(`Document ${collection}/${id} does not exist; nothing to delete.`);
+    snapshots.push({ id, fields: doc.fields, before: fromFirestoreFields(doc.fields) });
+  }
+  const backupFile = writeBackup({ project, collection, reason: plan.reason, docs: snapshots });
+  console.log(`Exported ${snapshots.length} document(s) to ${backupFile} (+ .sha256)`);
+
+  if (!apply) {
+    for (const snapshot of snapshots) {
+      console.log(`  would delete ${collection}/${snapshot.id} (${snapshot.before.email ?? "no email"})`);
+    }
+    console.log(`Dry run only. Re-run with --apply; restore afterwards with --restore ${backupFile} --apply`);
+    return 0;
+  }
+
+  let failed = 0;
+  for (const snapshot of snapshots) {
+    try {
+      await firestoreFetch(`${apiBase(project, collection)}/${encodeURIComponent(snapshot.id)}`, token, {
+        method: "DELETE",
+      });
+      const gone = await readDoc(project, collection, snapshot.id, token);
+      if (gone.exists) throw new Error("document still present after delete");
+      console.log(`  deleted ${collection}/${snapshot.id} (${snapshot.before.email ?? "no email"})`);
+    } catch (error) {
+      failed += 1;
+      console.error(`  FAILED ${collection}/${snapshot.id}: ${error.message}`);
+    }
+  }
+  console.log(failed === 0 ? `All ${ids.length} document(s) deleted.` : `${failed} delete(s) failed.`);
+  console.log(`Restore with: node scripts/firestore-repair.mjs --restore ${backupFile} --apply`);
   return failed === 0 ? 0 : 1;
 }
 
@@ -404,6 +466,7 @@ function usage() {
     [
       "Usage:",
       "  node scripts/firestore-repair.mjs <plan.json> [--apply] [--project <id>]",
+      "  node scripts/firestore-repair.mjs --delete <delete-plan.json> [--apply]",
       "  node scripts/firestore-repair.mjs --restore <backup.json> [--apply]",
       "  node scripts/firestore-repair.mjs --self-test [--apply]",
       "",
@@ -425,9 +488,11 @@ async function main() {
   if (argv.includes("--self-test")) return runSelfTest({ apply, project, token });
   const restore = argValue(argv, "--restore");
   if (restore) return runRestore(restore, { apply, project, token });
+  const deletePlan = argValue(argv, "--delete");
+  if (deletePlan) return runDelete(deletePlan, { apply, project, token });
 
   // First positional that is not the value of an option-taking flag.
-  const takesValue = new Set(["--project", "--restore"]);
+  const takesValue = new Set(["--project", "--restore", "--delete"]);
   let plan;
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index];

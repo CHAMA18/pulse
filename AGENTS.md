@@ -26,6 +26,8 @@ Rules:
 
 - Plan format: `examples/firestore-repair.plan.json`. Fields under `set` are the
   only ones touched; `expect` adds preconditions checked before the write.
+- Deleting profiles uses the same export-first path:
+  `node scripts/firestore-repair.mjs --delete <plan.json> --apply` (plan: `{ "collection", "reason", "ids" }`).
 - If a write fails verification, restore from the export:
   `node scripts/firestore-repair.mjs --restore backups/<file>.json --apply`
 - Read-only checks (dry run) are always safe; run one before any `--apply`.
